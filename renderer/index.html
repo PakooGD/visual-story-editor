@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Storyloom — визуальный редактор сюжета</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">S</div>
+          <div class="brand-text">
+            <b>Storyloom</b>
+            <span>visual story studio</span>
+          </div>
+        </div>
+
+        <div class="project-title-wrap">
+          <input id="project-title" class="project-title" aria-label="Название проекта" />
+          <span id="dirty-dot" class="dirty-dot" title="Есть несохранённые изменения"></span>
+        </div>
+
+        <div class="top-actions">
+          <button class="btn ghost search-trigger" data-action="search" title="Поиск сцен и выборов (Ctrl+K)">⌕</button>
+          <button class="btn ghost" data-action="new" title="Новый проект (Ctrl+N)">Новый</button>
+          <button class="btn ghost" data-action="open" title="Открыть (Ctrl+O)">Открыть</button>
+          <button class="btn ghost" data-action="save" title="Сохранить (Ctrl+S)">Сохранить</button>
+          <button class="btn ghost" data-action="save-as" title="Сохранить как (Ctrl+Shift+S)">Ещё…</button>
+          <span class="top-sep"></span>
+          <button class="btn" data-action="export" title="Экспорт Ink и ассетов (Ctrl+E)">
+            Экспорт Ink
+          </button>
+          <button class="btn accent" data-action="playtest" title="Playtest (Ctrl+Enter)">
+            ▶ Playtest
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="left-panel">
+          <nav class="panel-tabs" id="panel-tabs">
+            <button class="panel-tab active" data-tab="nodes">Сцены</button>
+            <button class="panel-tab" data-tab="assets">Медиа</button>
+            <button class="panel-tab" data-tab="variables">Переменные</button>
+            <button class="panel-tab" data-tab="issues">Проверка <span id="issue-count" class="pill">0</span></button>
+            <button id="left-detach" class="panel-detach" title="Открепить панель">⧉</button>
+          </nav>
+          <div id="left-content" class="left-content"></div>
+          <div class="left-footer">
+            <span id="node-count">0 сцен</span>
+            <span class="dot-sep">·</span>
+            <span id="edge-count">0 связей</span>
+          </div>
+        </aside>
+
+        <section class="canvas-shell">
+          <div id="canvas" class="canvas">
+            <div id="world" class="world">
+              <svg id="edges" class="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+              <div id="nodes-layer" class="nodes-layer"></div>
+              <svg id="edges-overlay" class="edges edges-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+            </div>
+            <div class="canvas-grid"></div>
+            <div id="canvas-empty" class="canvas-empty" hidden>
+              <div class="empty-mark">＋</div>
+              <h2>Начните с первой сцены</h2>
+              <p>Добавьте сцену, соедините выборы и соберите ветки в одном месте.</p>
+              <button class="btn accent" id="empty-add">Добавить сцену</button>
+            </div>
+          </div>
+
+          <div id="minimap" class="minimap" title="Карта сцен: клик — перейти">
+            <canvas id="minimap-canvas" width="210" height="132"></canvas>
+            <span class="minimap-label">карта</span>
+          </div>
+
+          <div class="canvas-toolbar">
+            <div class="tool-group">
+              <button class="icon-btn" id="zoom-out" title="Уменьшить">−</button>
+              <button class="zoom-value" id="zoom-value" title="Сбросить масштаб">100%</button>
+              <button class="icon-btn" id="zoom-in" title="Увеличить">＋</button>
+              <button class="icon-btn" id="fit-view" title="Показать всё">⤢</button>
+            </div>
+            <div class="tool-group">
+              <button class="btn small" data-action="add-scene">＋ Сцена</button>
+              <button class="btn small" data-action="add-multi">＋ Мультивыбор</button>
+              <button class="btn small" data-action="add-end">＋ Финал</button>
+            </div>
+            <div class="tool-group view-group">
+              <button class="btn small view-btn active" data-view="graph">Граф</button>
+              <button class="btn small view-btn" data-view="tree">Дерево</button>
+            </div>
+            <div class="tool-group hint-group">
+              <span class="kbd">ЛКМ по фону</span> панорама
+              <span class="kbd">Колесо</span> зум
+            </div>
+          </div>
+
+          <div class="statusbar">
+            <span id="status-file">Новый проект</span>
+            <span class="status-right">
+              <span id="selection-label">Ничего не выбрано</span>
+              <span class="dot-sep">·</span>
+              <span id="save-state">Автосохранение</span>
+            </span>
+          </div>
+        </section>
+
+        <aside class="inspector" id="inspector"></aside>
+      </main>
+      <div id="floating-layer" class="floating-layer"></div>
+      <div id="resize-left" class="sidebar-resizer" data-resize="left" title="Изменить ширину левой панели"></div>
+      <div id="resize-right" class="sidebar-resizer" data-resize="right" title="Изменить ширину правой панели"></div>
+      <div id="pin-tooltip" class="pin-tooltip" hidden></div>
+      <div id="search-root"></div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <div id="modal-root"></div>
+
+    <input id="asset-file" type="file" hidden />
+    <input id="project-file" type="file" accept=".vstory,.json,application/json" hidden />
+
+    <script src="js/utils.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

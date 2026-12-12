@@ -1,0 +1,27 @@
+{
+  "name": "storyloom-visual-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Storyloom — desktop visual editor for branching Ink narratives",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron . --no-sandbox --disable-gpu",
+    "dev": "electron . --no-sandbox --disable-gpu",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  },
+  "build": {
+    "appId": "com.storyloom.editor",
+    "productName": "Storyloom",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "renderer/**/*"
+    ],
+    "win": {
+      "target": "portable"
+    }
+  }
+}

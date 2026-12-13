@@ -504,6 +504,9 @@
         },
       ],
       assets: [],
+      functions: [],
+      characters: [],
+      achievements: [],
     };
   };
 
@@ -801,8 +804,63 @@
             value: Number(effect.value) || 0,
           }))
         : [],
+      waypoints: U.normalizeWaypoints(choice.waypoints),
       showStats: choice.showStats !== false,
     };
+  };
+
+  U.normalizeWaypoints = function (value) {
+    if (!Array.isArray(value)) return [];
+    return value
+      .filter((point) => point && Number.isFinite(Number(point.x)) && Number.isFinite(Number(point.y)))
+      .map((point) => ({ x: Number(point.x) || 0, y: Number(point.y) || 0 }));
+  };
+
+  U.normalizeEffects = function (list) {
+    if (!Array.isArray(list)) return [];
+    return list.map((effect) => ({
+      variable: String(effect?.variable || ''),
+      op: ['+=', '-=', '='].includes(effect?.op) ? effect.op : '+=',
+      value: Number(effect?.value) || 0,
+    }));
+  };
+
+  U.normalizeDialogue = function (dialogue) {
+    return {
+      id: dialogue?.id || U.uid('dlg'),
+      speaker: String(dialogue?.speaker || ''),
+      text: String(dialogue?.text || ''),
+    };
+  };
+
+  U.normalizeCharacters = function (list) {
+    if (!Array.isArray(list)) return [];
+    const used = new Set();
+    return list
+      .map((character) => ({
+        id: U.safeId(character?.id, U.uid('char')),
+        name: String(character?.name || '').trim(),
+        avatar: /^data:image\/(png|jpeg|webp);base64,/i.test(String(character?.avatar || ''))
+          ? String(character.avatar)
+          : '',
+      }))
+      .filter((character) => {
+        if (!character.name) return false;
+        const key = character.name.toLowerCase();
+        if (used.has(key)) return false;
+        used.add(key);
+        return true;
+      });
+  };
+
+  U.NODE_KINDS = ['scene', 'text', 'multi', 'end', 'event', 'if', 'sequencer'];
+
+  U.nodeKind = function (node) {
+    const kind = String(node?.kind || '');
+    if (U.NODE_KINDS.includes(kind)) return kind;
+    if (node?.isEnd) return 'end';
+    if (node?.multiSelect) return 'multi';
+    return 'scene';
   };
 
   U.normalizeInput = function (input, index) {
@@ -834,8 +892,32 @@
 
   U.normalizeNode = function (node) {
     const inputs = U.normalizeInputs(node);
+    const kind = U.NODE_KINDS.includes(String(node?.kind || ''))
+      ? String(node.kind)
+      : node?.isEnd
+        ? 'end'
+        : node?.multiSelect
+          ? 'multi'
+          : 'scene';
+    const rawOutputs = Array.isArray(node?.outputs) ? node.outputs : [];
+    const usedOutputs = new Set();
+    const outputs = rawOutputs.map((output, index) => {
+      let id = U.safeId(output?.id, `out_${index + 1}`);
+      let suffix = 2;
+      while (usedOutputs.has(id)) id = `${U.safeId(output?.id, `out_${index + 1}`)}_${suffix++}`;
+      usedOutputs.add(id);
+      return {
+        id,
+        name: String(output?.name || `Выход ${index + 1}`),
+        target: String(output?.target || ''),
+        targetPort: String(output?.targetPort || 'in'),
+        waypoints: U.normalizeWaypoints(output?.waypoints),
+      };
+    });
+    const eventRaw = node?.event || {};
     return {
       id: U.safeId(node.id, U.uid('scene')),
+      kind,
       title: String(node.title || 'Сцена'),
       text: String(node.text || ''),
       chapter: String(node.chapter || ''),
@@ -845,23 +927,152 @@
       customTags: String(node.customTags || ''),
       x: Number(node.x) || 0,
       y: Number(node.y) || 0,
-      isStart: !!node.isStart,
-      isEnd: !!node.isEnd,
+      isStart: !!node.isStart && kind !== 'end',
+      isEnd: kind === 'end',
       arcEnd: !!node.arcEnd,
-      multiSelect: !!node.multiSelect,
+      multiSelect: kind === 'multi',
       multiTarget: String(node.multiTarget || ''),
-      multiTargetPort: String(node.multiTargetPort || inputs[0].id),
+      multiTargetPort: String(node.multiTargetPort || 'in'),
+      multiWaypoints: U.normalizeWaypoints(node.multiWaypoints),
       multiPrompt: String(node.multiPrompt || 'Выберите всё, что хотите сделать:'),
+      dialogues: (Array.isArray(node.dialogues) ? node.dialogues : []).map(U.normalizeDialogue),
+      next: String(node.next || node.nextTarget || ''),
+      nextPort: String(node.nextPort || 'in'),
+      nextWaypoints: U.normalizeWaypoints(node.nextWaypoints),
+      ifTrue: String(node.ifTrue || node.trueTarget || ''),
+      ifTruePort: String(node.ifTruePort || 'in'),
+      ifTrueWaypoints: U.normalizeWaypoints(node.ifTrueWaypoints),
+      ifFalse: String(node.ifFalse || node.falseTarget || ''),
+      ifFalsePort: String(node.ifFalsePort || 'in'),
+      ifFalseWaypoints: U.normalizeWaypoints(node.ifFalseWaypoints),
+      outputs,
+      conditions: U.normalizeConditions(node),
+      conditionMode: node?.conditionMode === 'any' ? 'any' : 'all',
+      event: {
+        name: U.safeId(eventRaw.name || node.eventName || '', ''),
+        payload: String(eventRaw.payload ?? node.eventPayload ?? ''),
+        once: !!(eventRaw.once ?? node.eventOnce),
+        effects: U.normalizeEffects(eventRaw.effects || node.eventEffects),
+      },
       inputs,
-      choices: (Array.isArray(node.choices) ? node.choices : []).map((choice) => {
-        const normalized = U.normalizeChoice(choice);
-        if (!inputs.some((input) => input.id === normalized.targetPort)) {
-          normalized.targetPort = inputs[0].id;
-        }
-        return normalized;
-      }),
+      choices: (Array.isArray(node.choices) ? node.choices : []).map(U.normalizeChoice),
       color: String(node.color || 'gold'),
     };
+  };
+
+  U.normalizeFunctions = function (rawFunctions, nodes) {
+    const list = Array.isArray(rawFunctions) ? rawFunctions : [];
+    const nodeIds = new Set((nodes || []).map((node) => node.id));
+    const nodeMap = new Map((nodes || []).map((node) => [node.id, node]));
+    const usedIds = new Set();
+    const usedMembers = new Set();
+    const colors = ['gold', 'blue', 'green', 'violet', 'red', 'grey'];
+    return list.map((fn, index) => {
+      let id = U.safeId(fn?.id, `func_${index + 1}`);
+      let suffix = 2;
+      while (usedIds.has(id)) id = `${U.safeId(fn?.id, `func_${index + 1}`)}_${suffix++}`;
+      usedIds.add(id);
+      const members = [];
+      for (const rawId of Array.isArray(fn?.members) ? fn.members : []) {
+        const memberId = U.safeId(rawId, '');
+        if (!memberId || !nodeIds.has(memberId) || usedMembers.has(memberId)) continue;
+        usedMembers.add(memberId);
+        members.push(memberId);
+      }
+      const memberSet = new Set(members);
+      const usedInputIds = new Set();
+      const seenInputTargets = new Set();
+      const inputs = (Array.isArray(fn?.inputs) ? fn.inputs : [])
+        .map((input, inputIndex) => {
+          const target = nodeMap.get(U.safeId(input?.targetNodeId, ''));
+          if (!target || !memberSet.has(target.id)) return null;
+          let port = String(input?.targetPort || '');
+          if (!target.inputs.some((item) => item.id === port)) {
+            port = target.inputs[0]?.id || 'in';
+          }
+          const targetKey = `${target.id}:${port}`;
+          if (seenInputTargets.has(targetKey)) return null;
+          seenInputTargets.add(targetKey);
+          let id = U.safeId(input?.id, `in_${inputIndex + 1}`);
+          let suffix = 2;
+          while (usedInputIds.has(id)) id = `${U.safeId(input?.id, `in_${inputIndex + 1}`)}_${suffix++}`;
+          usedInputIds.add(id);
+          return {
+            id,
+            name: String(input?.name || `Вход ${inputIndex + 1}`),
+            targetNodeId: target.id,
+            targetPort: port,
+          };
+        })
+        .filter(Boolean);
+      const usedOutputIds = new Set();
+      const seenOutputSources = new Set();
+      const outputs = (Array.isArray(fn?.outputs) ? fn.outputs : [])
+        .map((output, outputIndex) => {
+          const source = nodeMap.get(U.safeId(output?.sourceNodeId, ''));
+          if (!source || !memberSet.has(source.id)) return null;
+          const sourceKey = String(output?.sourceKey || '');
+          if (!U.nodeOutLinks(source).some((link) => link.key === sourceKey)) return null;
+          const sourceTargetKey = `${source.id}:${sourceKey}`;
+          if (seenOutputSources.has(sourceTargetKey)) return null;
+          seenOutputSources.add(sourceTargetKey);
+          let id = U.safeId(output?.id, `out_${outputIndex + 1}`);
+          let suffix = 2;
+          while (usedOutputIds.has(id)) id = `${U.safeId(output?.id, `out_${outputIndex + 1}`)}_${suffix++}`;
+          usedOutputIds.add(id);
+          return {
+            id,
+            name: String(output?.name || `Выход ${outputIndex + 1}`),
+            sourceNodeId: source.id,
+            sourceKey,
+          };
+        })
+        .filter(Boolean);
+      return {
+        id,
+        title: String(fn?.title || `Функция ${index + 1}`),
+        description: String(fn?.description || ''),
+        color: colors.includes(fn?.color) ? fn.color : 'green',
+        collapsed: fn?.collapsed !== false,
+        members,
+        inputs,
+        outputs,
+        x: Number(fn?.x) || 0,
+        y: Number(fn?.y) || 0,
+      };
+    });
+  };
+
+  U.normalizeAchievements = function (rawAchievements, nodes) {
+    const list = Array.isArray(rawAchievements) ? rawAchievements : [];
+    const nodeIds = new Set((nodes || []).map((node) => node.id));
+    const usedIds = new Set();
+    return list.map((achievement, index) => {
+      let id = U.safeId(achievement?.id, `ach_${index + 1}`);
+      let suffix = 2;
+      while (usedIds.has(id)) id = `${U.safeId(achievement?.id, `ach_${index + 1}`)}_${suffix++}`;
+      usedIds.add(id);
+      const target = String(achievement?.targetNodeId || '');
+      return {
+        id,
+        title: String(achievement?.title || `Достижение ${index + 1}`),
+        description: String(achievement?.description || ''),
+        icon: /^data:image\/(png|jpeg|webp);base64,/i.test(String(achievement?.icon || ''))
+          ? String(achievement.icon)
+          : '',
+        type: achievement?.type === 'ending' ? 'ending' : 'node',
+        targetNodeId: nodeIds.has(target) ? target : '',
+      };
+    });
+  };
+
+  U.nodeHasPage = function (node) {
+    const kind = U.nodeKind(node);
+    return kind !== 'if' && kind !== 'sequencer';
+  };
+
+  U.functionForNode = function (project, nodeId) {
+    return (project.functions || []).find((fn) => fn.members.includes(nodeId)) || null;
   };
 
   U.normalizeProject = function (raw) {
@@ -898,14 +1109,135 @@
             size: Number(a.size) || 0,
           }))
       : [];
+    const functions = U.normalizeFunctions(project.functions, nodes);
     return {
       version: 1,
       title: String(project.title || 'Новый сюжет'),
       description: String(project.description || ''),
       variables,
       nodes,
+      functions,
+      characters: U.normalizeCharacters(project.characters),
+      achievements: U.normalizeAchievements(project.achievements, nodes),
       assets,
     };
+  };
+
+  /**
+   * Все выходные связи узла (включая ещё не соединённые пины).
+   * Ссылка — это не сама линия, а описание выхода: выбор, общий выход
+   * мультивыбора, продолжение текстового блока, ветка if, выход секвенсера.
+   */
+  U.nodeOutLinks = function (node) {
+    const links = [];
+    if (!node) return links;
+    const kind = U.nodeKind(node);
+    const firstPort = node.inputs?.[0]?.id || 'in';
+    const push = (data) => {
+      links.push({
+        nodeId: node.id,
+        target: '',
+        targetPort: firstPort,
+        waypoints: [],
+        ...data,
+      });
+    };
+    if (kind === 'end') return links;
+    if (kind === 'multi') {
+      push({
+        key: 'multi',
+        type: 'multi',
+        id: `multi:${node.id}`,
+        target: node.multiTarget || '',
+        targetPort: node.multiTargetPort || firstPort,
+        label: 'мультивыбор',
+        waypoints: node.multiWaypoints || [],
+      });
+      return links;
+    }
+    if (kind === 'if') {
+      push({
+        key: 'if:true',
+        type: 'if',
+        branch: 'true',
+        id: `if:${node.id}:true`,
+        target: node.ifTrue || '',
+        targetPort: node.ifTruePort || firstPort,
+        label: 'true',
+        waypoints: node.ifTrueWaypoints || [],
+      });
+      push({
+        key: 'if:false',
+        type: 'if',
+        branch: 'false',
+        id: `if:${node.id}:false`,
+        target: node.ifFalse || '',
+        targetPort: node.ifFalsePort || firstPort,
+        label: 'false',
+        waypoints: node.ifFalseWaypoints || [],
+      });
+      return links;
+    }
+    if (kind === 'sequencer') {
+      (node.outputs || []).forEach((output, index) => {
+        push({
+          key: `seq:${output.id}`,
+          type: 'sequencer',
+          outputId: output.id,
+          index,
+          id: `seq:${node.id}:${output.id}`,
+          target: output.target || '',
+          targetPort: output.targetPort || '',
+          label: output.name || `Выход ${index + 1}`,
+          waypoints: output.waypoints || [],
+        });
+      });
+      push({
+        key: 'seq:after',
+        type: 'sequencer',
+        outputId: '',
+        index: (node.outputs || []).length,
+        id: `seqafter:${node.id}`,
+        target: node.next || '',
+        targetPort: node.nextPort || firstPort,
+        label: 'После всех',
+        waypoints: node.nextWaypoints || [],
+      });
+      return links;
+    }
+    if (kind === 'event' || kind === 'text' || (kind === 'scene' && !(node.choices || []).length)) {
+      push({
+        key: 'next',
+        type: 'next',
+        id: `next:${node.id}`,
+        target: node.next || '',
+        targetPort: node.nextPort || firstPort,
+        label: 'продолжение',
+        waypoints: node.nextWaypoints || [],
+      });
+      return links;
+    }
+    for (const choice of node.choices || []) {
+      push({
+        key: `choice:${choice.id}`,
+        type: 'choice',
+        choiceId: choice.id,
+        id: `choice:${node.id}:${choice.id}`,
+        target: choice.target || '',
+        targetPort: choice.targetPort || firstPort,
+        label: choice.label,
+        lock: choice.lock,
+        waypoints: choice.waypoints || [],
+      });
+    }
+    return links;
+  };
+
+  U.countLinks = function (project) {
+    return project.nodes.reduce(
+      (sum, node) => sum + U.nodeOutLinks(node).filter((link) => !!link.target).length,
+      0
+    );
   };
 
   U.variableNames = function (project) {
@@ -952,6 +1284,16 @@
     const nodes = project.nodes || [];
     const ids = new Set();
     const starts = nodes.filter((n) => n.isStart);
+    const eventNames = new Set();
+    const kindTitle = {
+      scene: 'Сцена',
+      text: 'Текстовый блок',
+      multi: 'Мультивыбор',
+      end: 'Финал',
+      event: 'Событие',
+      if: 'Ветвление if',
+      sequencer: 'Секвенсер',
+    };
     if (!nodes.length) errors.push({ text: 'В проекте нет ни одной сцены.' });
     if (starts.length !== 1) {
       errors.push({
@@ -961,10 +1303,21 @@
     for (const node of nodes) {
       if (ids.has(node.id)) errors.push({ text: `Дублируется id сцены «${node.id}».`, nodeId: node.id });
       ids.add(node.id);
-      if (!String(node.text || '').trim() && !node.isEnd) {
+      const kind = U.nodeKind(node);
+      const label = kindTitle[kind] || 'Сцена';
+      const supportsText = kind === 'scene' || kind === 'text' || kind === 'multi';
+      const hasDialogue = (node.dialogues || []).some((dialogue) =>
+        String(dialogue.text || '').trim()
+      );
+      if (!String(node.text || '').trim() && supportsText && !hasDialogue) {
         warnings.push({ text: `Пустой текст сцены «${node.title}».`, nodeId: node.id });
       }
-      if (!String(node.log || '').trim()) {
+      for (const dialogue of node.dialogues || []) {
+        if (!String(dialogue.text || '').trim()) {
+          warnings.push({ text: `Пустая реплика в сцене «${node.title}».`, nodeId: node.id });
+        }
+      }
+      if (!String(node.log || '').trim() && supportsText) {
         warnings.push({ text: `У сцены «${node.title}» нет названия для летописи.`, nodeId: node.id });
       }
       if (node.illustration && !U.assetById(project, node.illustration)) {
@@ -973,30 +1326,65 @@
       if (node.music && !U.assetById(project, node.music)) {
         warnings.push({ text: `У сцены «${node.title}» указана отсутствующая музыка.`, nodeId: node.id });
       }
-      if (node.multiSelect) {
+      if (kind === 'multi') {
         if (!node.multiTarget || (node.multiTarget !== 'END' && !U.nodeById(project, node.multiTarget))) {
           errors.push({ text: `У мультивыбора «${node.title}» нет общего перехода.`, nodeId: node.id });
         }
-        if (node.multiTarget && node.multiTarget !== 'END') {
-          const targetNode = U.nodeById(project, node.multiTarget);
-          if (targetNode?.isStart) {
-            errors.push({ text: `Мультивыбор «${node.title}» не может вести в стартовую сцену.`, nodeId: node.id });
-          }
-          if (targetNode && !targetNode.inputs.some((input) => input.id === node.multiTargetPort)) {
-            errors.push({
-              text: `У мультивыбора «${node.title}» указан несуществующий вход цели.`,
+        if (!node.choices.length) warnings.push({ text: `У мультивыбора «${node.title}» нет вариантов.`, nodeId: node.id });
+      }
+      if (kind === 'end' && node.choices.length) {
+        warnings.push({
+          text: `У финальной сцены «${node.title}» есть выборы — при экспорте они будут проигнорированы.`,
+          nodeId: node.id,
+        });
+      }
+      if (kind === 'event') {
+        if (!node.event.name) {
+          errors.push({ text: `У события «${node.title}» не задано имя события.`, nodeId: node.id });
+        } else if (eventNames.has(node.event.name)) {
+          errors.push({
+            text: `Имя события «${node.event.name}» уже используется другим узлом.`,
+            nodeId: node.id,
+          });
+        } else {
+          eventNames.add(node.event.name);
+        }
+        for (const effect of node.event.effects) {
+          if (!U.safeId(effect.variable, '')) {
+            errors.push({ text: `У события «${node.title}» есть эффект без переменной.`, nodeId: node.id });
+          } else if (!project.variables.some((v) => v.name === effect.variable)) {
+            warnings.push({
+              text: `Событие «${node.title}» меняет неизвестную переменную «${effect.variable}».`,
               nodeId: node.id,
             });
           }
         }
-        if (!node.choices.length) warnings.push({ text: `У мультивыбора «${node.title}» нет вариантов.`, nodeId: node.id });
-      } else if (!node.isEnd && !node.choices.length) {
-        errors.push({ text: `Тупик без выбора и без финала: «${node.title}».`, nodeId: node.id });
       }
-      if (node.isEnd && node.choices.length) {
-        warnings.push({
-          text: `У финальной сцены «${node.title}» есть выборы — при экспорте они будут проигнорированы.`,
-          nodeId: node.id,
+      if (kind === 'if') {
+        if (!node.ifTrue) {
+          errors.push({ text: `У ветвления «${node.title}» не задан выход true.`, nodeId: node.id });
+        }
+        if (!node.ifFalse) {
+          errors.push({ text: `У ветвления «${node.title}» не задан выход false.`, nodeId: node.id });
+        }
+        for (const condition of node.conditions || []) {
+          const error = validateCondition(condition, project);
+          if (error) {
+            errors.push({ text: `Условие ветвления «${node.title}»: ${error}`, nodeId: node.id });
+          }
+        }
+      }
+      if (kind === 'sequencer') {
+        if (!node.outputs.length) {
+          warnings.push({ text: `У секвенсера «${node.title}» нет выходов.`, nodeId: node.id });
+        }
+        node.outputs.forEach((output, index) => {
+          if (!output.target) {
+            warnings.push({
+              text: `Выход ${index + 1} секвенсера «${node.title}» не связан.`,
+              nodeId: node.id,
+            });
+          }
         });
       }
       for (const input of node.inputs) {
@@ -1011,27 +1399,12 @@
         }
       }
       for (const choice of node.choices || []) {
+        if (kind !== 'scene' && kind !== 'multi') continue;
         if (!String(choice.label || '').trim()) {
           errors.push({ text: `Пустой текст выбора в сцене «${node.title}».`, nodeId: node.id, choiceId: choice.id });
         }
-        if (!node.multiSelect) {
-          if (!choice.target) {
-            errors.push({ text: `У выбора «${choice.label}» нет цели.`, nodeId: node.id, choiceId: choice.id });
-          } else if (choice.target !== 'END' && !U.nodeById(project, choice.target)) {
-            errors.push({ text: `Выбор «${choice.label}» ведёт в несуществующую сцену.`, nodeId: node.id, choiceId: choice.id });
-          } else if (choice.target !== 'END') {
-            const targetNode = U.nodeById(project, choice.target);
-            if (targetNode?.isStart) {
-              errors.push({ text: `Выбор «${choice.label}» не может вести в стартовую сцену.`, nodeId: node.id, choiceId: choice.id });
-            }
-            if (targetNode && !targetNode.inputs.some((input) => input.id === choice.targetPort)) {
-              errors.push({
-                text: `У выбора «${choice.label}» указан несуществующий вход цели.`,
-                nodeId: node.id,
-                choiceId: choice.id,
-              });
-            }
-          }
+        if (kind === 'scene' && !choice.target) {
+          errors.push({ text: `У выбора «${choice.label}» нет цели.`, nodeId: node.id, choiceId: choice.id });
         }
         for (const condition of choice.conditions) {
           const error = validateCondition(condition, project);
@@ -1057,12 +1430,80 @@
           }
         }
       }
+
+      const links = U.nodeOutLinks(node);
+      let targeted = 0;
+      for (const link of links) {
+        if (!link.target) continue;
+        targeted += 1;
+        if (link.target === 'END') continue;
+        const targetNode = U.nodeById(project, link.target);
+        if (!targetNode) {
+          errors.push({
+            text: `${label} «${node.title}»: выход «${link.label}» ведёт в несуществующий узел.`,
+            nodeId: node.id,
+            choiceId: link.choiceId || null,
+          });
+          continue;
+        }
+        if (targetNode.isStart) {
+          errors.push({
+            text: `${label} «${node.title}»: выход «${link.label}» не может вести в стартовую сцену.`,
+            nodeId: node.id,
+            choiceId: link.choiceId || null,
+          });
+        }
+        if (!targetNode.inputs.some((input) => input.id === link.targetPort)) {
+          errors.push({
+            text: `${label} «${node.title}»: выход «${link.label}» указывает на несуществующий вход цели.`,
+            nodeId: node.id,
+            choiceId: link.choiceId || null,
+          });
+        }
+      }
+      if (kind !== 'end' && !targeted) {
+        warnings.push({
+          text: `Узел «${node.title}» не ведёт дальше — ветка завершится через END.`,
+          nodeId: node.id,
+        });
+      }
     }
     for (const v of project.variables || []) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) {
         errors.push({ text: `Недопустимое имя переменной «${v.name}».` });
       }
       if (Number(v.min) > Number(v.max)) errors.push({ text: `У переменной «${v.name}» минимум больше максимума.` });
+    }
+    for (const fn of project.functions || []) {
+      if (!fn.members.length) {
+        warnings.push({ text: `Функция «${fn.title}» пока пуста — добавьте в неё сцены.` });
+      }
+    }
+    for (const achievement of project.achievements || []) {
+      if (!String(achievement.title || '').trim()) {
+        warnings.push({ text: `У достижения «${achievement.id}» нет названия.` });
+      }
+      if (!achievement.targetNodeId) {
+        errors.push({ text: `У достижения «${achievement.title}» не выбрана сцена-условие.` });
+        continue;
+      }
+      const targetNode = U.nodeById(project, achievement.targetNodeId);
+      if (!targetNode) {
+        errors.push({ text: `Достижение «${achievement.title}» ссылается на несуществующую сцену.` });
+        continue;
+      }
+      if (!U.nodeHasPage(targetNode)) {
+        warnings.push({
+          text: `Достижение «${achievement.title}» привязано к служебному узлу «${targetNode.title}» — тег не попадёт на страницу.`,
+          nodeId: targetNode.id,
+        });
+      }
+      if (achievement.type === 'ending' && U.nodeKind(targetNode) !== 'end') {
+        warnings.push({
+          text: `Достижение «${achievement.title}» отмечено как финальное, но ведёт не в финал.`,
+          nodeId: targetNode.id,
+        });
+      }
     }
     const reachable = new Set();
     const start = starts[0];
@@ -1071,8 +1512,7 @@
       reachable.add(id);
       const node = U.nodeById(project, id);
       if (!node) return;
-      if (node.multiSelect) walk(node.multiTarget);
-      else for (const choice of node.choices) walk(choice.target);
+      for (const link of U.nodeOutLinks(node)) walk(link.target);
     }
     if (start) walk(start.id);
     for (const node of nodes) {
@@ -1103,6 +1543,25 @@
       idMap.set(node.id, inkId);
     }
 
+    // У событий свой Ink-узел: === event_<name> === с собственной схемой тегов.
+    const eventKnots = new Map();
+    for (const node of project.nodes) {
+      if (U.nodeKind(node) !== 'event') continue;
+      const base = `event_${U.safeId(node.event.name || node.id, 'event')}`;
+      let knot = base;
+      let suffix = 2;
+      while (used.has(knot)) knot = `${base}_${suffix++}`;
+      used.add(knot);
+      eventKnots.set(node.id, knot);
+    }
+    const labelFor = (targetId) => {
+      if (!targetId) return '';
+      if (targetId === 'END') return 'END';
+      const targetNode = U.nodeById(project, targetId);
+      if (!targetNode) return '';
+      return eventKnots.get(targetId) || idMap.get(targetId) || '';
+    };
+
     const variables = new Map();
     for (const v of project.variables) {
       if (variables.has(v.name)) warnings.push({ text: `Переменная «${v.name}» объявлена дважды.` });
@@ -1110,6 +1569,9 @@
     }
     for (const node of project.nodes) {
       variables.set(`visited_${U.safeId(node.id, 'scene')}`, 0);
+      if (U.nodeKind(node) === 'event' && node.event.once) {
+        variables.set(`event_fired_${U.safeId(node.event.name || node.id, 'event')}`, 0);
+      }
       for (const choice of node.choices) {
         variables.set(`taken_${U.safeId(choice.id, 'choice')}`, 0);
       }
@@ -1131,15 +1593,55 @@
 
     const out = [];
     out.push('// Экспорт Storyloom. Не редактируйте вручную: правьте проект в редакторе.');
+    out.push('// Поток использует туннели: тупики возвращают управление вызывающему.');
+    out.push('// Старт вызывается как туннель до -> END, поэтому тупик в обычной ветке = конец истории,');
+    out.push('// а в ветке секвенсера — переход к следующему выходу.');
     out.push('');
     for (const [name, initial] of variables) out.push(`VAR ${name} = ${initial}`);
     out.push('');
-    out.push(`-> ${idMap.get(start.id)}`);
+    const eventNodes = project.nodes.filter((node) => U.nodeKind(node) === 'event');
+    if (eventNodes.length) {
+      out.push('// ===== event schema =====');
+      for (const node of eventNodes) {
+        const name = U.safeId(node.event.name || node.id, 'event');
+        const payload = tagValue(node.event.payload) || '{}';
+        out.push(`// event ${name} | once=${node.event.once ? 'true' : 'false'} | payload=${payload}`);
+      }
+      out.push('');
+    }
+    const achievementsByTarget = new Map();
+    for (const achievement of project.achievements || []) {
+      if (!achievement.targetNodeId) continue;
+      const list = achievementsByTarget.get(achievement.targetNodeId) || [];
+      list.push(U.safeId(achievement.id, 'achievement'));
+      achievementsByTarget.set(achievement.targetNodeId, list);
+    }
+    if (project.achievements?.length) {
+      out.push('// ===== achievements =====');
+      for (const achievement of project.achievements) {
+        out.push(
+          `// achievement ${U.safeId(achievement.id, 'achievement')} | ${tagValue(achievement.title)} | node=${achievement.targetNodeId || '—'} | type=${achievement.type}`
+        );
+      }
+      out.push('');
+    }
+    out.push(`-> ${labelFor(start.id)} ->`);
+    out.push('-> END');
     out.push('');
+
+    const indent = (lines, pad = '    ') =>
+      lines.flatMap((line) =>
+        String(line)
+          .split(/\r?\n/)
+          .map((part) => (part ? pad + part : part))
+      );
 
     for (const node of project.nodes) {
       const inkId = idMap.get(node.id);
-      const body = String(node.text || '').trim() || '...';
+      const kind = U.nodeKind(node);
+      const bodyText = String(node.text || '').trim();
+      const dialogues = dialogueLines(node);
+      const body = [bodyText, ...dialogues].filter(Boolean).join('\n') || '...';
       const tags = [];
       if (node.chapter) tags.push(`# chapter: ${tagValue(node.chapter)}`);
       if (node.log) tags.push(`# log: ${tagValue(node.log)}`);
@@ -1151,14 +1653,86 @@
         if (!line) continue;
         tags.push(line.startsWith('#') ? line : `# ${line}`);
       }
+      for (const achievementId of achievementsByTarget.get(node.id) || []) {
+        tags.push(`# achievement: ${achievementId}`);
+      }
+
+      if (kind === 'event') {
+        const knot = eventKnots.get(node.id);
+        const name = U.safeId(node.event.name || node.id, 'event');
+        const eventTags = [
+          `# event: ${name}`,
+          `# event_schema: name=${name} once=${node.event.once ? 'true' : 'false'}`,
+        ];
+        if (node.event.payload) eventTags.push(`# event_payload: ${tagValue(node.event.payload)}`);
+        for (const achievementId of achievementsByTarget.get(node.id) || []) {
+          eventTags.push(`# achievement: ${achievementId}`);
+        }
+        const eventBody = [String(node.text || '').trim(), ...dialogues]
+          .filter(Boolean)
+          .join('\n');
+        const effectList = effectLines(node.event.effects);
+        out.push(`=== ${knot} ===`);
+        if (node.event.once) {
+          out.push(`{ event_fired_${name} == 0:`);
+          const inner = [];
+          if (eventBody) inner.push(eventBody);
+          inner.push(...eventTags);
+          inner.push(`~ event_fired_${name} = 1`);
+          inner.push(...effectList);
+          out.push(...indent(inner));
+          out.push('}');
+        } else {
+          if (eventBody) out.push(eventBody);
+          for (const tag of eventTags) out.push(tag);
+          out.push(...effectList);
+        }
+        out.push(`~ visited_${U.safeId(node.id, 'scene')} = 1`);
+        const nextLabel = labelFor(node.next);
+        out.push(nextLabel ? `-> ${nextLabel}` : '->->');
+        out.push('');
+        continue;
+      }
+
       out.push(`=== ${inkId} ===`);
-      out.push(body);
-      for (const tag of tags) out.push(tag);
+      if (kind !== 'if' && kind !== 'sequencer') out.push(body);
+      if (kind !== 'if' && kind !== 'sequencer') {
+        for (const tag of tags) out.push(tag);
+      }
       out.push(`~ visited_${U.safeId(node.id, 'scene')} = 1`);
 
-      if (node.multiSelect) {
-        const target = node.multiTarget === 'END' ? 'END' : idMap.get(node.multiTarget) || 'END';
-        if (!target || target === 'END' && node.multiTarget !== 'END') {
+      if (kind === 'if') {
+        const expression = U.conditionsExpression(node.conditions, node.conditionMode).trim() || '1';
+        const trueLabel = labelFor(node.ifTrue);
+        const falseLabel = labelFor(node.ifFalse);
+        out.push(`{ ${expression}:`);
+        out.push(`    ${trueLabel ? `-> ${trueLabel}` : '-> END'}`);
+        out.push('- else:');
+        out.push(`    ${falseLabel ? `-> ${falseLabel}` : '-> END'}`);
+        out.push('}');
+        out.push('');
+        continue;
+      }
+
+      if (kind === 'sequencer') {
+        for (const output of node.outputs) {
+          const label = labelFor(output.target);
+          if (!label) continue;
+          if (label === 'END') {
+            out.push('-> END');
+          } else {
+            out.push(`-> ${label} ->`);
+          }
+        }
+        const afterLabel = labelFor(node.next);
+        out.push(afterLabel ? `-> ${afterLabel}` : '->->');
+        out.push('');
+        continue;
+      }
+
+      if (kind === 'multi') {
+        const target = labelFor(node.multiTarget) || 'END';
+        if (!node.multiTarget && node.multiTarget !== 'END') {
           errors.push({ text: `Мультивыбор «${node.title}» не имеет цели.`, nodeId: node.id });
         }
         out.push(`-> ${inkId}__hub`);
@@ -1193,18 +1767,25 @@
         continue;
       }
 
-      if (node.isEnd || !node.choices.length) {
-        if (!node.isEnd && !node.choices.length) {
-          warnings.push({ text: `Сцена «${node.title}» без выбора завершена через END.`, nodeId: node.id });
-        }
+      if (kind === 'end') {
         out.push('-> END');
         out.push('');
         continue;
       }
 
+      if (kind === 'text' || !node.choices.length) {
+        const nextLabel = labelFor(node.next);
+        if (!nextLabel) {
+          warnings.push({ text: `Сцена «${node.title}» без выбора завершена через END.`, nodeId: node.id });
+        }
+        out.push(nextLabel ? `-> ${nextLabel}` : '->->');
+        out.push('');
+        continue;
+      }
+
       for (const choice of node.choices) {
-        const target = choice.target === 'END' ? 'END' : idMap.get(choice.target) || 'END';
-        if (choice.target !== 'END' && !idMap.has(choice.target)) {
+        const target = labelFor(choice.target) || 'END';
+        if (choice.target !== 'END' && !labelFor(choice.target)) {
           errors.push({ text: `Выбор «${choice.label}» ведёт в неизвестную сцену.`, nodeId: node.id, choiceId: choice.id });
         }
         const condition = combinedChoiceCondition(choice, node, project);
@@ -1286,6 +1867,17 @@
       }
     }
     return tags.length ? ' ' + tags.join(' ') : '';
+  }
+
+  function dialogueLines(node) {
+    return (node.dialogues || [])
+      .map((dialogue) => {
+        const text = String(dialogue.text || '').trim();
+        if (!text) return '';
+        const speaker = String(dialogue.speaker || '').trim();
+        return speaker ? `${speaker}: ${text}` : text;
+      })
+      .filter(Boolean);
   }
 
   function effectLines(effects) {

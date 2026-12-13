@@ -1062,6 +1062,7 @@
           : '',
         type: achievement?.type === 'ending' ? 'ending' : 'node',
         targetNodeId: nodeIds.has(target) ? target : '',
+        steamApi: String(achievement?.steamApi || '').trim(),
       };
     });
   };
@@ -1620,7 +1621,7 @@
       out.push('// ===== achievements =====');
       for (const achievement of project.achievements) {
         out.push(
-          `// achievement ${U.safeId(achievement.id, 'achievement')} | ${tagValue(achievement.title)} | node=${achievement.targetNodeId || '—'} | type=${achievement.type}`
+          `// achievement ${U.safeId(achievement.id, 'achievement')} | ${tagValue(achievement.title)} | node=${achievement.targetNodeId || '—'} | type=${achievement.type} | steam=${tagValue(achievement.steamApi || achievement.id)}`
         );
       }
       out.push('');
@@ -1636,26 +1637,97 @@
           .map((part) => (part ? pad + part : part))
       );
 
-    for (const node of project.nodes) {
-      const inkId = idMap.get(node.id);
-      const kind = U.nodeKind(node);
-      const bodyText = String(node.text || '').trim();
-      const dialogues = dialogueLines(node);
-      const body = [bodyText, ...dialogues].filter(Boolean).join('\n') || '...';
-      const tags = [];
-      if (node.chapter) tags.push(`# chapter: ${tagValue(node.chapter)}`);
-      if (node.log) tags.push(`# log: ${tagValue(node.log)}`);
-      if (node.illustration) tags.push(`# illus: ${node.illustration}`);
-      if (node.music) tags.push(`# music: ${node.music}`);
-      if (node.arcEnd) tags.push('# arc_end');
+    // HOVLH читает одну строку Ink как одну страницу книги, а теги берёт
+    // только с этой же строки. Поэтому каждый абзац/реплика выводится
+    // отдельной строкой с тегами прямо в ней — без «висячих» строк тегов,
+    // которые превращались бы в пустые страницы.
+    const characterByName = new Map();
+    for (const character of project.characters || []) {
+      const key = String(character.name || '').trim().toLowerCase();
+      if (key) characterByName.set(key, character);
+    }
+
+    const sharedTags = (node) => {
+      const list = [];
+      if (node.chapter) list.push(`# chapter: ${tagValue(node.chapter)}`);
+      if (node.log) list.push(`# log: ${tagValue(node.log)}`);
+      if (node.illustration) list.push(`# illus: ${tagValue(node.illustration)}`);
+      if (node.music) list.push(`# music: ${tagValue(node.music)}`);
+      return list;
+    };
+
+    const customTagList = (node) => {
+      const list = [];
       for (const raw of String(node.customTags || '').split(/\r?\n/)) {
         const line = raw.trim();
         if (!line) continue;
-        tags.push(line.startsWith('#') ? line : `# ${line}`);
+        list.push(line.startsWith('#') ? line : `# ${line}`);
       }
-      for (const achievementId of achievementsByTarget.get(node.id) || []) {
-        tags.push(`# achievement: ${achievementId}`);
+      return list;
+    };
+
+    const nodePages = (node) => {
+      const pages = [];
+      for (const raw of String(node.text || '').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line) pages.push({ text: line, tags: [] });
       }
+      for (const dialogue of node.dialogues || []) {
+        const text = String(dialogue.text || '')
+          // В Ink нет переноса строки внутри одной строки, а игра читает
+          // строку Ink как страницу: склеиваем абзацы реплики пробелом.
+          .replace(/\r?\n+/g, ' ')
+          .trim();
+        if (!text) continue;
+        const speaker = String(dialogue.speaker || '').trim();
+        const tags = [];
+        if (speaker) {
+          tags.push(`# speaker: ${tagValue(speaker)}`);
+          const character = characterByName.get(speaker.toLowerCase());
+          if (character) tags.push(`# avatar: ${character.id}`);
+        }
+        pages.push({
+          text: speaker ? `${speaker}: ${text}` : text,
+          tags,
+        });
+      }
+      if (!pages.length) pages.push({ text: '...', tags: [] });
+      return pages;
+    };
+
+    const pageLines = (pages, options) => {
+      const opts = options || {};
+      const shared = opts.shared || [];
+      const first = opts.first || [];
+      const last = opts.last || [];
+      const custom = opts.custom || [];
+      const lines = [];
+      pages.forEach((page, index) => {
+        const tags = [...shared];
+        for (const tag of custom) {
+          // # stat копится до # arc_end, поэтому повторять его на каждой
+          // странице узла нельзя — иначе награда задвоится.
+          if (index > 0 && /^#\s*stat\s*:/i.test(tag)) continue;
+          tags.push(tag);
+        }
+        if (index === 0) tags.push(...first);
+        if (index === pages.length - 1) tags.push(...last);
+        tags.push(...page.tags);
+        lines.push(`${page.text}${tags.length ? ' ' + tags.join(' ') : ''}`);
+      });
+      return lines;
+    };
+
+    for (const node of project.nodes) {
+      const inkId = idMap.get(node.id);
+      const kind = U.nodeKind(node);
+      const shared = sharedTags(node);
+      const custom = customTagList(node);
+      const achievementTags = (achievementsByTarget.get(node.id) || []).map(
+        (achievementId) => `# achievement: ${achievementId}`
+      );
+      const arcEndTags = node.arcEnd ? ['# arc_end'] : [];
+      const pages = nodePages(node);
 
       if (kind === 'event') {
         const knot = eventKnots.get(node.id);
@@ -1665,26 +1737,20 @@
           `# event_schema: name=${name} once=${node.event.once ? 'true' : 'false'}`,
         ];
         if (node.event.payload) eventTags.push(`# event_payload: ${tagValue(node.event.payload)}`);
-        for (const achievementId of achievementsByTarget.get(node.id) || []) {
-          eventTags.push(`# achievement: ${achievementId}`);
-        }
-        const eventBody = [String(node.text || '').trim(), ...dialogues]
-          .filter(Boolean)
-          .join('\n');
         const effectList = effectLines(node.event.effects);
+        const lines = pageLines(pages, {
+          shared,
+          custom,
+          first: [...eventTags, ...achievementTags],
+          last: arcEndTags,
+        });
         out.push(`=== ${knot} ===`);
         if (node.event.once) {
           out.push(`{ event_fired_${name} == 0:`);
-          const inner = [];
-          if (eventBody) inner.push(eventBody);
-          inner.push(...eventTags);
-          inner.push(`~ event_fired_${name} = 1`);
-          inner.push(...effectList);
-          out.push(...indent(inner));
+          out.push(...indent([...lines, `~ event_fired_${name} = 1`, ...effectList]));
           out.push('}');
         } else {
-          if (eventBody) out.push(eventBody);
-          for (const tag of eventTags) out.push(tag);
+          out.push(...lines);
           out.push(...effectList);
         }
         out.push(`~ visited_${U.safeId(node.id, 'scene')} = 1`);
@@ -1695,9 +1761,15 @@
       }
 
       out.push(`=== ${inkId} ===`);
-      if (kind !== 'if' && kind !== 'sequencer') out.push(body);
       if (kind !== 'if' && kind !== 'sequencer') {
-        for (const tag of tags) out.push(tag);
+        out.push(
+          ...pageLines(pages, {
+            shared,
+            custom,
+            first: achievementTags,
+            last: arcEndTags,
+          })
+        );
       }
       out.push(`~ visited_${U.safeId(node.id, 'scene')} = 1`);
 
@@ -1738,10 +1810,16 @@
         out.push(`-> ${inkId}__hub`);
         out.push('');
         out.push(`=== ${inkId}__hub ===`);
-        out.push(String(node.multiPrompt || 'Выберите всё, что хотите сделать:').trim() || '...');
-        out.push(`# log: ${tagValue(node.log || node.title)}: выбор`);
-        if (node.illustration) out.push(`# illus: ${node.illustration}`);
-        if (node.music) out.push(`# music: ${node.music}`);
+        const hubTags = [];
+        if (node.chapter) hubTags.push(`# chapter: ${tagValue(node.chapter)}`);
+        hubTags.push(`# log: ${tagValue(node.log || node.title)}: выбор`);
+        if (node.illustration) hubTags.push(`# illus: ${tagValue(node.illustration)}`);
+        if (node.music) hubTags.push(`# music: ${tagValue(node.music)}`);
+        out.push(
+          `${String(node.multiPrompt || 'Выберите всё, что хотите сделать:').trim() || '...'}${
+            hubTags.length ? ' ' + hubTags.join(' ') : ''
+          }`
+        );
         out.push('');
         if (!node.choices.length) {
           out.push(`-> ${target}`);
@@ -1799,6 +1877,32 @@
     }
 
     return { ink: out.join('\n').trim() + '\n', errors, warnings };
+  };
+
+  /**
+   * Машиночитаемый манифест достижений для игры и Steam. Ink-файл содержит
+   * только теги `# achievement: <id>` на страницах, поэтому названия,
+   * описания и Steam API-имена передаются отдельным achievements.json.
+   */
+  U.buildAchievementsManifest = function (project) {
+    project = U.normalizeProject(project);
+    return {
+      version: 1,
+      title: String(project.title || ''),
+      achievements: (project.achievements || []).map((achievement) => {
+        const id = U.safeId(achievement.id, 'achievement');
+        return {
+          id,
+          name: tagValue(achievement.title) || id,
+          description: String(achievement.description || '').trim(),
+          howTo: String(achievement.description || '').trim(),
+          icon: id,
+          type: achievement.type === 'ending' ? 'ending' : 'node',
+          target: achievement.targetNodeId || '',
+          steam: String(achievement.steamApi || '').trim() || id,
+        };
+      }),
+    };
   };
 
   function combinedChoiceCondition(choice, _node, project) {
@@ -1867,17 +1971,6 @@
       }
     }
     return tags.length ? ' ' + tags.join(' ') : '';
-  }
-
-  function dialogueLines(node) {
-    return (node.dialogues || [])
-      .map((dialogue) => {
-        const text = String(dialogue.text || '').trim();
-        if (!text) return '';
-        const speaker = String(dialogue.speaker || '').trim();
-        return speaker ? `${speaker}: ${text}` : text;
-      })
-      .filter(Boolean);
   }
 
   function effectLines(effects) {

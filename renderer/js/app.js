@@ -3239,6 +3239,7 @@
                 </select>
                 <select data-achievement-field="targetNodeId">${achievementTargetOptions(achievement)}</select>
               </div>
+              <input class="achievement-steam" data-achievement-field="steamApi" value="${U.escapeHtml(achievement.steamApi || '')}" placeholder="Steam API Name (необязательно, по умолчанию id)" />
             </div>`
               )
               .join('')
@@ -3556,6 +3557,19 @@
     const payload = {
       ink: result.ink,
       projectJson: JSON.stringify(state.project, null, 2),
+      achievements: U.buildAchievementsManifest(state.project),
+      achievementIcons: (state.project.achievements || [])
+        .filter((achievement) => achievement.icon)
+        .map((achievement) => ({
+          id: U.safeId(achievement.id, 'achievement'),
+          dataUrl: achievement.icon,
+        })),
+      avatars: (state.project.characters || [])
+        .filter((character) => character.avatar)
+        .map((character) => ({
+          id: U.safeId(character.id, 'character'),
+          dataUrl: character.avatar,
+        })),
       assets: (state.project.assets || []).map((a) => ({
         id: a.id,
         kind: a.kind,
@@ -3919,6 +3933,7 @@
       icon: '',
       type: 'node',
       targetNodeId: target?.id || '',
+      steamApi: '',
     });
     state.panel = 'achievements';
     setDirty(true);

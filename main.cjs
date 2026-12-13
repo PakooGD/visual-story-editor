@@ -187,7 +187,34 @@ ipcMain.handle('project:export', async (_event, payload) => {
     await fs.mkdir(root, { recursive: true });
     await fs.writeFile(path.join(root, 'story.ink'), payload.ink, 'utf8');
     await fs.writeFile(path.join(root, 'project.vstory'), payload.projectJson, 'utf8');
+    await fs.writeFile(
+      path.join(root, 'achievements.json'),
+      JSON.stringify(
+        payload.achievements || { version: 1, achievements: [] },
+        null,
+        2
+      ),
+      'utf8'
+    );
     await fs.writeFile(path.join(root, 'EXPORT.txt'), exportReadme(), 'utf8');
+    if (payload.achievementIcons?.length) {
+      const folder = path.join(root, 'assets', 'achievements');
+      await fs.mkdir(folder, { recursive: true });
+      for (const icon of payload.achievementIcons) {
+        const name = `${safeFileName(icon.id)}.png`;
+        const raw = String(icon.dataUrl || '').split(',')[1] || '';
+        await fs.writeFile(path.join(folder, name), Buffer.from(raw, 'base64'));
+      }
+    }
+    if (payload.avatars?.length) {
+      const folder = path.join(root, 'assets', 'avatars');
+      await fs.mkdir(folder, { recursive: true });
+      for (const avatar of payload.avatars) {
+        const name = `${safeFileName(avatar.id)}.png`;
+        const raw = String(avatar.dataUrl || '').split(',')[1] || '';
+        await fs.writeFile(path.join(folder, name), Buffer.from(raw, 'base64'));
+      }
+    }
     if (payload.assets?.length) {
       for (const asset of payload.assets) {
         const folder = asset.kind === 'image'
@@ -218,15 +245,21 @@ function exportReadme() {
     'Storyloom export',
     '',
     'story.ink  — сюжет в формате Ink (основной файл).',
+    'achievements.json — манифест достижений: названия, описания, Steam API и сцены.',
     'project.vstory — проект Storyloom, можно открыть обратно в редакторе.',
     'assets/illus — изображения для тега # illus.',
     'assets/audio/music — музыка для тега # music.',
+    'assets/achievements — иконки достижений для игры и Steam.',
+    'assets/avatars — портреты персонажей для тега # avatar.',
     '',
     'Для текущей игры HOVLH:',
     '1. Скопируйте story.ink в story/main.ink.',
-    '2. Скопируйте assets/illus/*.png в public/assets/illus/.',
-    '3. Скопируйте assets/audio/music/*.mp3 в public/assets/audio/music/.',
-    '4. Запустите npx tsc --noEmit и npm run build в корне игры.',
+    '2. Скопируйте achievements.json в story/achievements.json.',
+    '3. Скопируйте assets/illus/*.png в public/assets/illus/.',
+    '4. Скопируйте assets/audio/music/*.mp3 в public/assets/audio/music/.',
+    '5. Скопируйте assets/achievements/*.png в public/assets/achievements/.',
+    '6. Скопируйте assets/avatars/*.png в public/assets/avatars/.',
+    '7. Запустите npx tsc --noEmit и npm run build в корне игры.',
     '',
     'Важно: замки в игре используют теги # lock / # cost / # need.',
     'Storyloom экспортирует эти теги, но не дублирует списание ресурсов в Ink-коде,',

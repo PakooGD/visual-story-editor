@@ -3448,6 +3448,18 @@ select:focus-visible {
   font-size: 8.5px;
 }
 
+.achievement-steam {
+  width: 100%;
+  margin-top: 5px;
+  border: 1px solid #2d4052;
+  border-radius: 4px;
+  padding: 4px 5px;
+  background: #101a24;
+  color: #c5d2dd;
+  font-family: var(--ui);
+  font-size: 8.5px;
+}
+
 .tag.achievement {
   border: 1px solid rgba(216, 172, 99, 0.35);
   background: rgba(216, 172, 99, 0.12);

@@ -11,6 +11,10 @@ Storyloom — отдельное десктопное приложение дл�
 
 ![Storyloom tree](docs/tree.png)
 
+Готовый пример использования — игра **HOVLH** в соседней папке. Как
+экспорт ложится на её движок, описано в
+`../HOVLH/docs/VISUAL_AUTHORING.md`.
+
 ## Запуск
 
 ```bat
@@ -157,7 +161,8 @@ hub со sticky-выборами и служебными флагами `ms_*`. 
 
 При переименовании персонажа имена в существующих репликах обновляются.
 Свободный текст сцены остаётся обычным абзацем Ink и выводится перед репликами.
-Реплика экспортируется как `Имя: текст`.
+Реплика экспортируется как `Имя: текст # speaker: Имя`; если персонаж есть
+в проекте, добавляется `# avatar: <id>` для портрета.
 
 ## Достижения
 
@@ -168,6 +173,7 @@ hub со sticky-выборами и служебными флагами `ms_*`. 
 
 - название и описание;
 - иконка (PNG/JPG/WebP, обрезается до 96×96, хранится в проекте);
+- необязательное поле **Steam API Name** — точное имя достижения в Steamworks;
 - тип условия:
   - **за достижение сцены** — награда при входе в выбранную сцену;
   - **за завершение ветки** — награда при входе в выбранный финальный узел;
@@ -176,7 +182,9 @@ hub со sticky-выборами и служебными флагами `ms_*`. 
 В Ink достижение экспортируется тегом `# achievement: <id>` на странице
 выбранной сцены. Перед сюжетом печатается блок
 `// ===== achievements =====` с расшифровкой id, названия, сцены и типа.
-Игра может выдать награду, когда игрок доходит до этой страницы.
+Рядом создаётся `achievements.json` — манифест с названиями, описаниями,
+иконками и Steam API. Игра выдаёт награду, когда игрок доходит до этой
+страницы, и пересылает её в Steam, если мост Steamworks доступен.
 
 В playtest достижение автоматически отмечается при входе в сцену-условие;
 полученные награды показываются в боковой панели playtest и в финальном экране.
@@ -201,6 +209,8 @@ hub со sticky-выборами и служебными флагами `ms_*`. 
 Поддерживаются PNG/JPG-иллюстрации и MP3-музыка. При импорте изображение
 конвертируется в PNG, файлы хранятся внутри `.vstory` как data URL и
 экспортируются вместе с Ink в `assets/illus` и `assets/audio/music`.
+Аватарки персонажей сохраняются в `assets/avatars`, иконки достижений — в
+`assets/achievements`.
 
 ## Playtest
 
@@ -222,18 +232,24 @@ if, секвенсеры, диалоги и достижения. В боков�
 
 ```text
 story.ink
+achievements.json
 project.vstory
 EXPORT.txt
 assets/illus/*.png
 assets/audio/music/*.mp3
+assets/achievements/*.png
+assets/avatars/*.png
 ```
 
 Для текущей игры HOVLH:
 
 ```text
 story.ink                  → HOVLH/story/main.ink
+achievements.json          → HOVLH/story/achievements.json
 assets/illus/*.png         → HOVLH/public/assets/illus/
 assets/audio/music/*.mp3   → HOVLH/public/assets/audio/music/
+assets/achievements/*.png  → HOVLH/public/assets/achievements/
+assets/avatars/*.png       → HOVLH/public/assets/avatars/
 ```
 
 Затем в корне HOVLH:
@@ -244,9 +260,15 @@ npm run build
 ```
 
 Storyloom генерирует теги `# chapter`, `# log`, `# illus`, `# music`,
-`# arc_end`, `# stat`, `# lock`, `# cost`, `# need`, `# event`,
-`# event_schema`, `# event_payload` и `# achievement`. Стоимость замка не
-дублируется в Ink-коде: её списывает InkRunner по тегу.
+`# arc_end`, `# stat`, `# speaker`, `# avatar`, `# lock`, `# cost`,
+`# need`, `# event`, `# event_schema`, `# event_payload` и
+`# achievement`. Стоимость замка не дублируется в Ink-коде: её списывает
+InkRunner по тегу.
+
+Важно: каждый абзац и каждая реплика выводятся **одной строкой Ink с
+тегами в этой же строке**. Игра читает строку как страницу книги и берёт
+теги только с неё, поэтому «висячие» строки тегов давали бы пустые
+страницы. Реплики получают `# speaker` и, если персонаж найден, `# avatar`.
 
 ## Формат проекта
 
@@ -269,7 +291,8 @@ Storyloom генерирует теги `# chapter`, `# log`, `# illus`, `# musi
       "description": "Дойти до финала",
       "icon": "data:image/png;base64,...",
       "type": "ending",
-      "targetNodeId": "scene_end"
+      "targetNodeId": "scene_end",
+      "steamApi": "ACH_END"
     }
   ],
   "functions": [
@@ -373,8 +396,9 @@ Storyloom генерирует теги `# chapter`, `# log`, `# illus`, `# musi
   иначе правки потеряются при следующем экспорте.
 - Секвенсер использует туннели Ink; ветка считается завершённой, когда цепочка
   доходит до узла без продолжения.
-- Достижения экспортируются тегом на сцене; конкретную выдачу награды и её
-  отображение реализует игра.
+- Достижения экспортируются тегом на сцене и манифестом `achievements.json`;
+  выдачу, отображение и Steam-синхронизацию реализует игра (см.
+  `HOVLH/docs/ACHIEVEMENTS.md`).
 
 ## Структура
 
@@ -385,7 +409,7 @@ visual-story-editor/
   renderer/
     index.html
     styles.css
-    js/utils.js         модель, условия, валидация, экспорт Ink
+    js/utils.js         модель, условия, валидация, экспорт Ink и achievements.json
     js/app.js           граф, инспектор, функции, медиа, playtest, файлы
   docs/
     screenshot.png
